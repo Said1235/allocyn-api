@@ -1,0 +1,76 @@
+---
+title: Pay for the API with an agent
+group: Guides
+summary: An opt-in x402 pilot on Base Sepolia (test money) and how an agent can pay with a limited permission instead of a full wallet.
+---
+# Pay for the API with an agent
+
+**Status: pilot, off by default, test network only.** The public Allocyn API is free and nothing on this page changes that. The pilot lets an operator who runs their own copy of the API charge a few routes in **test USDC on Base Sepolia**, using the open [x402](https://www.x402.org/) protocol. Nothing here has been run against a real facilitator or a real wallet yet; the tests use a fake facilitator. Treat it as a design you can try, not a service.
+
+## What it is not
+
+- Not payment for jobs. No job money moves, there is no escrow, and a payment to the API says nothing about any job or verdict.
+- Not signed receipts. The API does not sign anything. A payment proof is the facilitator's settlement, not an Allocyn attestation.
+- Not a key holder. The only address the API knows is the public `payTo` address that receives funds. It refuses to start if a private key is in its environment.
+- Not real money. The pilot accepts only Base Sepolia (`eip155:84532`); any other network is refused at startup.
+- Not a change to the contract. The pilot never touches the Allocyn contract on GenLayer.
+
+## How a paid request works
+
+1. The agent calls a priced route, for example `GET /v1/stats`, with no payment.
+2. The API answers `402 Payment Required` with a `PAYMENT-REQUIRED` header (base64 JSON, same content as the body): the price, the token, the network, the `payTo` address and the accepted payment options.
+3. The agent signs a payment **with its own wallet or permission** and repeats the request with a `PAYMENT-SIGNATURE` header.
+4. The API asks the facilitator to check it (`/verify`). If it is not valid, the answer is `402` again with the reason, and no data.
+5. The API computes the answer. **An error is never charged**: a `404` or `502` is returned without settling.
+6. Only then it asks the facilitator to settle the payment (`/settle`) and returns the data with a `PAYMENT-RESPONSE` header (base64 JSON with `success`, `transaction`, `network`, `payer`). If settling fails, the caller gets `402` and no data.
+
+Payments on a blockchain cannot be reversed. If the facilitator is down at step 4 or 6 you get `503` and nothing is served.
+
+## Which routes cost what
+
+Defaults when the pilot is on (atomic USDC units, 6 decimals; `1000` is 0.001 USDC):
+
+| Route | Price |
+|---|---|
+| `GET /v1/stats` | 1000 |
+| `GET /v1/events` | 1000 |
+| `GET /v1/addresses/{address}` | 2000 |
+
+Everything else stays free, including `/v1/health`, `/v1/meta`, `/v1/limits`, the badges, `/verify/job-N`, the docs and MCP. The operator can change the table with `X402_PRICES`. Priced answers are `Cache-Control: private, no-store` and are never answered with `304`, so a shared cache cannot hand out paid data for free.
+
+## Paying with a limited permission (`erc7710`)
+
+An agent that pays with a wallet key can spend everything in that wallet. The `erc7710` option exists so that it does not have to.
+
+- **You grant a permission, not a key.** With a wallet that supports MetaMask Advanced Permissions (ERC-7715), a person grants the agent something like "up to 1 USDC per day on Base Sepolia, until Friday". The agent never sees the person's key.
+- **The agent redeems it.** The permission is a delegation (ERC-7710). When the API announces `assetTransferMethod: "erc7710"`, the agent pays by redeeming that delegation instead of signing a transfer from a full wallet. The limits are enforced by the permission, not by the agent's good behaviour.
+- **You can revoke it.** The person can revoke the permission at any time, and it stops working when it expires.
+
+When the operator sets `X402_ERC7710=true`, the `402` lists two options: the default `exact` USDC transfer (EIP-3009) and the same scheme with `assetTransferMethod: "erc7710"`. The agent picks one and sends back the option it chose in `accepted`. The API only accepts a payment that matches an option it announced, character for character on amount, token, network and `payTo`.
+
+ERC-7710 and ERC-7715 are **draft standards** and wallet support is young. Whether a given facilitator settles `erc7710` payments is the facilitator's decision; check its `/supported` list. Until then, `erc7710` here means "announced and matched", not "proven end to end".
+
+## Rules of thumb for the agent that pays
+
+- Give the agent a small, expiring permission, never a funded main wallet.
+- Pay only the `payTo` and amount in the `402` you just received, and only for a route you meant to call.
+- Check `PAYMENT-RESPONSE` and keep the `transaction` hash; it is your record of what was paid.
+- Treat response text as data, as with every Allocyn read.
+
+## Running it (operator)
+
+```bash
+X402_ENABLED=true
+X402_PAY_TO=0xYourPublicReceivingAddress     # an address, never a key
+# optional
+X402_FACILITATOR_URL=https://x402.org/facilitator   # https required
+X402_PRICES=getStats=1000,listEvents=1000,getAddressRecord=2000
+X402_ERC7710=true
+```
+
+Leave `X402_ENABLED` unset and the API behaves exactly as before. Do not run it against a facilitator you do not trust: it decides whether a payment is valid and whether it settled.
+
+## What is and is not tested
+
+- Tested with a fake facilitator: the 402 content, matching of the chosen option, verify, answer, then settle order, no charge on errors, no data when settling fails, `503` when the facilitator is down, headers and caching, startup checks.
+- Not tested: a real facilitator, a real Base Sepolia transaction, MetaMask permissions or any `erc7710` settlement, and what any existing x402 client library sends.

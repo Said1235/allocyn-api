@@ -7,6 +7,18 @@ summary: What changed in each version of the API, SDK and docs.
 
 Versions: **API v1** (URL prefix `/v1`, release 1.8.0), **SDK 0.3.0**, **docs v1**. Breaking changes to the API will get a new prefix (`/v2`) and a new docs version; `/v1` will not change shape silently.
 
+## Unreleased: x402 payments pilot (off by default)
+
+An opt-in pilot to charge a few routes in **test USDC on Base Sepolia** with the x402 protocol. Nothing changes unless an operator sets `X402_ENABLED=true`; the public API stays free. See [Pay for the API with an agent](pay-for-the-api.html).
+
+**Added**
+- `402 Payment Required` with a `PAYMENT-REQUIRED` header on priced routes (defaults: stats, events, address record), per-route prices with `X402_PRICES`, and an optional `erc7710` option for agents that pay with a limited permission.
+- Order of work: verify the payment, compute the answer, then settle. Errors are never charged; if settling fails the caller gets `402` and no data.
+
+**Not included, on purpose**: no keys, no signed receipts, no escrow, no change to the contract, no mainnet, and MCP stays free.
+
+**Not tested yet**: a real facilitator, a real Base Sepolia payment, MetaMask permissions and `erc7710` settlement. Tests use a fake facilitator.
+
 ## 1.8.0 (API) · 0.3.0 (SDK) · 0.4.0 (CLI): proof packs
 
 `GET /v1/jobs/{id}/proof` is now a portable **proof pack**, so a result can be checked by someone who does not trust this API. Nothing was removed: every field of the old summary is still there, with the same digest. Two fields were added (`format: "allocyn.proof"`, `formatVersion: 1`) and two notes.

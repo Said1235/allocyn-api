@@ -1845,120 +1845,6 @@ function createCopyReader(o) {
   };
 }
 
-// packages/api/src/config.ts
-var ConfigError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "ConfigError";
-  }
-};
-var int2 = (name, v, def, min, max) => {
-  if (v === void 0 || v === "") return def;
-  if (!/^[0-9]+$/.test(v)) throw new ConfigError(`${name} must be a whole number.`);
-  const n = Number(v);
-  if (n < min || n > max) throw new ConfigError(`${name} must be between ${min} and ${max}.`);
-  return n;
-};
-function loadConfig(env = process.env) {
-  for (const k of Object.keys(env)) {
-    if (/^(PRIVATE_KEY|SEED|MNEMONIC|WALLET_KEY|SECRET_KEY)/i.test(k) && env[k]) {
-      throw new ConfigError(`${k} is set. The Allocyn API never uses private keys or seed phrases; remove it from the environment.`);
-    }
-    if (/^SUPABASE_(SECRET_KEY|SERVICE_ROLE_KEY)$/.test(k) && env[k]) {
-      throw new ConfigError(`${k} is set. The API only reads the database copy with the public key (SUPABASE_PUBLISHABLE_KEY). The secret key belongs to the indexer and nowhere else; remove it from the environment.`);
-    }
-  }
-  const nodeEnv = env.NODE_ENV ?? "development";
-  if (!["development", "test", "production"].includes(nodeEnv)) throw new ConfigError("NODE_ENV must be development, test or production.");
-  const network = env.GENLAYER_NETWORK ?? "studionet";
-  if (!isNetworkName(network)) throw new ConfigError(`GENLAYER_NETWORK must be one of: ${Object.keys(NETWORKS).join(", ")}.`);
-  const rpc = env.GENLAYER_RPC_URL?.trim();
-  if (rpc && rpc.replace(/\/+$/, "") !== NETWORKS[network].rpcUrl.replace(/\/+$/, "")) {
-    throw new ConfigError(`GENLAYER_RPC_URL differs from the ${NETWORKS[network].label} RPC (${NETWORKS[network].rpcUrl}). genlayer-js 1.1.8 uses its own network preset and this API does not override it; leave GENLAYER_RPC_URL empty or set it to that value.`);
-  }
-  const addr2 = env.ALLOCYN_CONTRACT_ADDRESS?.trim() || null;
-  if (addr2 && !/^0x[0-9a-fA-F]{40}$/.test(addr2)) throw new ConfigError("ALLOCYN_CONTRACT_ADDRESS must be a 0x address with 40 hex characters.");
-  const port = int2("PORT", env.PORT, 8787, 0, 65535);
-  const apiBaseUrl = (env.API_BASE_URL?.trim() || `http://localhost:${port}`).replace(/\/+$/, "");
-  try {
-    new URL(apiBaseUrl);
-  } catch {
-    throw new ConfigError("API_BASE_URL must be an absolute URL.");
-  }
-  let appUrl = null;
-  const rawApp = env.APP_URL?.trim();
-  if (rawApp) {
-    let u;
-    try {
-      u = new URL(rawApp);
-    } catch {
-      throw new ConfigError("APP_URL must be an absolute URL.");
-    }
-    if (u.protocol !== "https:" && !(nodeEnv !== "production" && (u.hostname === "localhost" || u.hostname === "127.0.0.1"))) throw new ConfigError("APP_URL must use https.");
-    appUrl = u.origin + u.pathname.replace(/\/+$/, "");
-  }
-  let copy = null;
-  const dbUrl = env.SUPABASE_URL?.trim() || "";
-  const dbKey = env.SUPABASE_PUBLISHABLE_KEY?.trim() || "";
-  if (!!dbUrl !== !!dbKey) throw new ConfigError("Set both SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY, or neither.");
-  if (dbUrl) {
-    let u;
-    try {
-      u = new URL(dbUrl);
-    } catch {
-      throw new ConfigError("SUPABASE_URL must be an absolute URL.");
-    }
-    if (u.protocol !== "https:" && !(nodeEnv !== "production" && (u.hostname === "localhost" || u.hostname === "127.0.0.1"))) throw new ConfigError("SUPABASE_URL must use https.");
-    try {
-      assertPublicKey(dbKey);
-    } catch (e) {
-      throw new ConfigError(`SUPABASE_PUBLISHABLE_KEY: ${e instanceof CopyError ? e.message : "not valid."}`);
-    }
-    copy = { url: u.origin, publishableKey: dbKey };
-  }
-  const rawCors = env.CORS_ORIGINS?.trim();
-  let corsOrigins;
-  if (rawCors === void 0 || rawCors === "") corsOrigins = nodeEnv === "production" ? [] : ["*"];
-  else corsOrigins = rawCors.split(",").map((s) => s.trim().replace(/\/+$/, "")).filter(Boolean);
-  for (const o of corsOrigins) {
-    if (o !== "*" && !/^https?:\/\/[^/\s]+$/.test(o)) throw new ConfigError(`CORS_ORIGINS has an invalid origin: ${o}`);
-  }
-  if (nodeEnv === "production" && corsOrigins.includes("*")) throw new ConfigError("CORS_ORIGINS=* is not allowed in production. List the exact origins.");
-  const rc = env.READ_CONSISTENCY ?? "latest";
-  if (rc !== "latest" && rc !== "final") throw new ConfigError('READ_CONSISTENCY must be "latest" or "final".');
-  const storeUrl = (env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL)?.trim() || "";
-  const storeToken = (env.UPSTASH_REDIS_REST_TOKEN ?? env.KV_REST_API_TOKEN)?.trim() || "";
-  if (!!storeUrl !== !!storeToken) throw new ConfigError("Set both the rate-limit store URL and token (UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN), or neither.");
-  if (storeUrl) {
-    let u;
-    try {
-      u = new URL(storeUrl);
-    } catch {
-      throw new ConfigError("UPSTASH_REDIS_REST_URL must be an absolute URL.");
-    }
-    if (u.protocol !== "https:") throw new ConfigError("UPSTASH_REDIS_REST_URL must use https.");
-  }
-  return {
-    nodeEnv,
-    network,
-    contractAddress: addr2,
-    apiBaseUrl,
-    appUrl,
-    copy,
-    corsOrigins,
-    port,
-    host: env.HOST?.trim() || "0.0.0.0",
-    rateLimit: { max: int2("RATE_LIMIT_MAX", env.RATE_LIMIT_MAX, 60, 1, 1e5), windowMs: int2("RATE_LIMIT_WINDOW_MS", env.RATE_LIMIT_WINDOW_MS, 6e4, 1e3, 36e5) },
-    rateLimitStore: storeUrl ? { url: storeUrl, token: storeToken } : null,
-    trustProxy: env.TRUST_PROXY === "true",
-    readConsistency: rc,
-    requestTimeoutMs: int2("REQUEST_TIMEOUT_MS", env.REQUEST_TIMEOUT_MS, 25e3, 1e3, 12e4)
-  };
-}
-
-// packages/api/src/server.ts
-import { randomUUID } from "node:crypto";
-
 // packages/api/src/http.ts
 var ApiError = class extends Error {
   status;
@@ -1991,71 +1877,8 @@ function errorBody(e) {
   return { success: false, error: { code: e.code, message: e.message, retryable: e.extra.retryable ?? false, ...e.extra.field ? { field: e.extra.field } : {} } };
 }
 
-// packages/api/src/ratelimit.ts
-import { createHash } from "node:crypto";
-var RateLimiter = class {
-  hits = /* @__PURE__ */ new Map();
-  max;
-  windowMs;
-  now;
-  maxKeys;
-  constructor(max, windowMs, now = Date.now, maxKeys = 1e4) {
-    this.max = max;
-    this.windowMs = windowMs;
-    this.now = now;
-    this.maxKeys = maxKeys;
-  }
-  check(key) {
-    const t = this.now();
-    if (this.hits.size >= this.maxKeys) {
-      for (const [k, v] of this.hits) if (v.resetAt <= t) this.hits.delete(k);
-      if (this.hits.size >= this.maxKeys) this.hits.clear();
-    }
-    let e = this.hits.get(key);
-    if (!e || e.resetAt <= t) {
-      e = { count: 0, resetAt: t + this.windowMs };
-      this.hits.set(key, e);
-    }
-    e.count++;
-    const allowed = e.count <= this.max;
-    return { allowed, limit: this.max, remaining: Math.max(0, this.max - e.count), resetAt: e.resetAt, retryAfterSec: Math.max(1, Math.ceil((e.resetAt - t) / 1e3)) };
-  }
-};
-var SharedRateLimiter = class {
-  o;
-  constructor(o) {
-    this.o = o;
-  }
-  async check(key) {
-    const { max, windowMs } = this.o;
-    const t = this.o.now();
-    const bucket = Math.floor(t / windowMs);
-    const resetAt = (bucket + 1) * windowMs;
-    try {
-      const k = `allocyn:rl:${bucket}:${createHash("sha256").update(key).digest("hex").slice(0, 24)}`;
-      const res = await (this.o.fetch ?? fetch)(`${this.o.url.replace(/\/+$/, "")}/pipeline`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${this.o.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify([["INCR", k], ["PEXPIRE", k, String(windowMs * 2)]]),
-        signal: AbortSignal.timeout(1500)
-      });
-      if (!res.ok) throw new Error(`store answered ${res.status}`);
-      const out = await res.json();
-      const count = Number(out?.[0]?.result);
-      if (!Number.isInteger(count) || out?.[0]?.error) throw new Error("store gave no count");
-      return { allowed: count <= max, limit: max, remaining: Math.max(0, max - count), resetAt, retryAfterSec: Math.max(1, Math.ceil((resetAt - t) / 1e3)) };
-    } catch (e) {
-      this.o.onError?.(e instanceof Error ? e.message : String(e));
-      return this.o.fallback.check(key);
-    }
-  }
-};
-
-// packages/api/src/server.ts
-import { createHash as createHash4 } from "node:crypto";
-
 // packages/api/src/proof.ts
-import { createHash as createHash2 } from "node:crypto";
+import { createHash } from "node:crypto";
 var canonicalJson2 = canonicalProofJson;
 async function buildProof(ctx, consistency) {
   const client = ctx.client(consistency);
@@ -2076,7 +1899,7 @@ async function buildProof(ctx, consistency) {
     network: { name: meta.network.name, chainId: meta.network.chainId },
     contractUrl: `${explorer}/address/${meta.contractAddress}`,
     facts,
-    digest: { algorithm: "sha256", value: createHash2("sha256").update(canonicalJson2(facts), "utf8").digest("hex"), covers: "facts" },
+    digest: { algorithm: "sha256", value: createHash("sha256").update(canonicalJson2(facts), "utf8").digest("hex"), covers: "facts" },
     integrity: job.integrity,
     verify: [
       `Read job ${job.id} from the contract at ${meta.contractAddress} on ${meta.network.label} yourself, with your own GenLayer client or the explorer, and compare it with "facts.job".`,
@@ -2285,13 +2108,13 @@ async function readCopyHealth(copy, nowMs) {
 }
 
 // packages/api/src/wait.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 var WAIT_QUERY = [
   { name: "since", description: "The `version` returned by the previous call. Leave it out on the first call: the answer is immediate.", schema: { type: "string", pattern: "^[0-9a-f]{16}$" }, example: "0123456789abcdef" },
   { name: "timeout", description: "How many seconds to wait for a change, 1 to 25 (default 15). The server may use less: it always answers before `REQUEST_TIMEOUT_MS`.", schema: { type: "integer", minimum: 1, maximum: 25 }, example: "15" }
 ];
 function jobVersion(job) {
-  return createHash3("sha256").update(canonicalJson2({ status: job.status, deliveryCount: job.deliveryCount, worker: job.worker, receiptIds: job.receiptIds }), "utf8").digest("hex").slice(0, 16);
+  return createHash2("sha256").update(canonicalJson2({ status: job.status, deliveryCount: job.deliveryCount, worker: job.worker, receiptIds: job.receiptIds }), "utf8").digest("hex").slice(0, 16);
 }
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitForJob(ctx, consistency) {
@@ -2837,6 +2660,319 @@ function matchRoute(method, pathname) {
   return pathMatched ? "method" : null;
 }
 
+// packages/api/src/x402.ts
+var X402_VERSION = 2;
+var BASE_SEPOLIA = "eip155:84532";
+var BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+var DEFAULT_FACILITATOR = "https://x402.org/facilitator";
+var DEFAULT_PRICES = { getStats: "1000", listEvents: "1000", getAddressRecord: "2000" };
+var NEVER_PRICED = /* @__PURE__ */ new Set(["getHealth", "getMeta", "getLimits", "getJobBadge"]);
+var MAX_HEADER = 16 * 1024;
+var FACILITATOR_TIMEOUT_MS = 1e4;
+var X402ConfigError = class extends Error {
+};
+function parseX402(env, nodeEnv) {
+  if (env.X402_ENABLED !== "true") return null;
+  const payTo = env.X402_PAY_TO?.trim() ?? "";
+  if (!/^0x[0-9a-fA-F]{40}$/.test(payTo)) throw new X402ConfigError("X402_ENABLED=true needs X402_PAY_TO: the public 0x address that receives payments (40 hex characters). It is an address, never a key.");
+  const network = env.X402_NETWORK?.trim() || BASE_SEPOLIA;
+  if (network !== BASE_SEPOLIA) throw new X402ConfigError(`X402_NETWORK must be ${BASE_SEPOLIA} (Base Sepolia). This pilot is testnet only.`);
+  const fac = (env.X402_FACILITATOR_URL?.trim() || DEFAULT_FACILITATOR).replace(/\/+$/, "");
+  let fu;
+  try {
+    fu = new URL(fac);
+  } catch {
+    throw new X402ConfigError("X402_FACILITATOR_URL must be an absolute URL.");
+  }
+  if (fu.protocol !== "https:" && !(nodeEnv !== "production" && (fu.hostname === "localhost" || fu.hostname === "127.0.0.1"))) throw new X402ConfigError("X402_FACILITATOR_URL must use https.");
+  if (fu.username || fu.password || fu.search || fu.hash) throw new X402ConfigError("X402_FACILITATOR_URL must not carry credentials or a query.");
+  const asset = env.X402_ASSET?.trim() || BASE_SEPOLIA_USDC;
+  if (!/^0x[0-9a-fA-F]{40}$/.test(asset)) throw new X402ConfigError("X402_ASSET must be a token address.");
+  let prices = { ...DEFAULT_PRICES };
+  const raw = env.X402_PRICES?.trim();
+  if (raw) {
+    prices = {};
+    for (const part of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
+      const [op, amount, ...rest] = part.split("=").map((s) => s.trim());
+      if (!op || amount === void 0 || rest.length) throw new X402ConfigError(`X402_PRICES entry "${part}" must look like getStats=1000.`);
+      if (!ROUTES.some((r) => r.operationId === op)) throw new X402ConfigError(`X402_PRICES names an unknown route: ${op}.`);
+      if (NEVER_PRICED.has(op)) throw new X402ConfigError(`${op} stays free and cannot be priced.`);
+      if (!/^[1-9][0-9]{0,8}$/.test(amount)) throw new X402ConfigError(`X402_PRICES: the price of ${op} must be a whole number of atomic USDC units (1000 = 0.001 USDC), at most 999999999.`);
+      prices[op] = amount;
+    }
+  }
+  if (Object.keys(prices).length === 0) throw new X402ConfigError("X402_PRICES leaves no route priced.");
+  return {
+    network: BASE_SEPOLIA,
+    payTo,
+    facilitatorUrl: fac,
+    asset: { address: asset, name: env.X402_ASSET_NAME?.trim() || "USDC", version: env.X402_ASSET_VERSION?.trim() || "2" },
+    prices,
+    erc7710: env.X402_ERC7710 === "true",
+    maxTimeoutSeconds: 60
+  };
+}
+var b64 = (o) => Buffer.from(JSON.stringify(o), "utf8").toString("base64");
+var same = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+var short = (v) => typeof v === "string" ? v.replace(/[^\x20-\x7e]/g, "").slice(0, 120) : "";
+function createX402(cfg, deps) {
+  const doFetch = deps.fetch ?? fetch;
+  function requirementsFor(route) {
+    const amount = cfg.prices[route.operationId];
+    if (!amount) return null;
+    const base = { scheme: "exact", network: cfg.network, amount, asset: cfg.asset.address, payTo: cfg.payTo, maxTimeoutSeconds: cfg.maxTimeoutSeconds };
+    const list = [{ ...base, extra: { name: cfg.asset.name, version: cfg.asset.version } }];
+    if (cfg.erc7710) list.push({ ...base, extra: { assetTransferMethod: "erc7710" } });
+    return list;
+  }
+  const challenge = (route, resource, error, accepts) => {
+    const doc = { x402Version: X402_VERSION, error, resource: { url: resource, description: route.summary, mimeType: "application/json" }, accepts };
+    return { status: 402, headers: { "Content-Type": "application/json; charset=utf-8", "PAYMENT-REQUIRED": b64(doc), "Cache-Control": "no-store" }, body: JSON.stringify(doc) };
+  };
+  async function call(path, body) {
+    let res;
+    try {
+      res = await doFetch(cfg.facilitatorUrl + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(FACILITATOR_TIMEOUT_MS) });
+    } catch {
+      throw new ApiError(503, "UPSTREAM_UNAVAILABLE", "The payment facilitator did not answer. Nothing was charged. Try again.", { retryable: true });
+    }
+    let json;
+    try {
+      json = JSON.parse((await res.text()).slice(0, 65536));
+    } catch {
+      json = null;
+    }
+    if (!res.ok && !(typeof json === "object" && json !== null && ("isValid" in json || "success" in json))) {
+      throw new ApiError(503, "UPSTREAM_UNAVAILABLE", "The payment facilitator is unavailable. Nothing was charged. Try again.", { retryable: true });
+    }
+    if (typeof json !== "object" || json === null || Array.isArray(json)) throw new ApiError(503, "UPSTREAM_UNAVAILABLE", "The payment facilitator sent an answer this API cannot read. Nothing was charged.", { retryable: true });
+    return json;
+  }
+  return {
+    config: cfg,
+    /** Is this route priced, and if so did the caller attach a payment that the facilitator accepts? Charges nothing yet. */
+    async gate(route, p) {
+      const accepts = requirementsFor(route);
+      if (!accepts) return { kind: "free" };
+      const resource = deps.apiBaseUrl + p.resource;
+      if (p.method === "HEAD" || !p.header) return { kind: "challenge", challenge: challenge(route, resource, "PAYMENT-SIGNATURE header is required", accepts) };
+      if (p.header.length > MAX_HEADER) return { kind: "challenge", challenge: challenge(route, resource, "PAYMENT-SIGNATURE header is too large", accepts) };
+      let payload;
+      try {
+        const j = JSON.parse(Buffer.from(p.header, "base64").toString("utf8"));
+        if (typeof j !== "object" || j === null || Array.isArray(j)) throw new Error("not an object");
+        payload = j;
+      } catch {
+        return { kind: "challenge", challenge: challenge(route, resource, "PAYMENT-SIGNATURE is not base64 JSON", accepts) };
+      }
+      const acc = payload.accepted ?? {};
+      const accExtra = typeof acc.extra === "object" && acc.extra !== null ? acc.extra : {};
+      const chosen = payload.x402Version === X402_VERSION ? accepts.find((r) => acc.scheme === r.scheme && acc.network === r.network && same(acc.asset, r.asset) && same(acc.payTo, r.payTo) && String(acc.amount) === r.amount && (accExtra.assetTransferMethod ?? null) === (r.extra.assetTransferMethod ?? null)) : void 0;
+      if (!chosen) return { kind: "challenge", challenge: challenge(route, resource, "The payment does not match what this route accepts", accepts) };
+      const v = await call("/verify", { x402Version: X402_VERSION, paymentPayload: payload, paymentRequirements: chosen });
+      if (v.isValid !== true) return { kind: "challenge", challenge: challenge(route, resource, `Payment not valid${short(v.invalidReason) ? `: ${short(v.invalidReason)}` : ""}`, accepts) };
+      return { kind: "paid", requirement: chosen, payload, resource };
+    },
+    /** Called only after the answer exists. If settling fails the caller gets a 402 and no data. */
+    async settle(route, paid) {
+      const accepts = requirementsFor(route);
+      const s = await call("/settle", { x402Version: X402_VERSION, paymentPayload: paid.payload, paymentRequirements: paid.requirement });
+      const out = { success: s.success === true, transaction: short(s.transaction), network: short(s.network) || cfg.network, ...short(s.payer) ? { payer: short(s.payer) } : {} };
+      if (!out.success) {
+        const c = challenge(route, paid.resource, `Payment could not be settled${short(s.errorReason) ? `: ${short(s.errorReason)}` : ""}`, accepts);
+        c.headers["PAYMENT-RESPONSE"] = b64(out);
+        return { ok: false, challenge: c };
+      }
+      return { ok: true, headers: { "PAYMENT-RESPONSE": b64(out) } };
+    }
+  };
+}
+
+// packages/api/src/config.ts
+var ConfigError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ConfigError";
+  }
+};
+var int2 = (name, v, def, min, max) => {
+  if (v === void 0 || v === "") return def;
+  if (!/^[0-9]+$/.test(v)) throw new ConfigError(`${name} must be a whole number.`);
+  const n = Number(v);
+  if (n < min || n > max) throw new ConfigError(`${name} must be between ${min} and ${max}.`);
+  return n;
+};
+function loadConfig(env = process.env) {
+  for (const k of Object.keys(env)) {
+    if (/^(PRIVATE_KEY|SEED|MNEMONIC|WALLET_KEY|SECRET_KEY)/i.test(k) && env[k]) {
+      throw new ConfigError(`${k} is set. The Allocyn API never uses private keys or seed phrases; remove it from the environment.`);
+    }
+    if (/^SUPABASE_(SECRET_KEY|SERVICE_ROLE_KEY)$/.test(k) && env[k]) {
+      throw new ConfigError(`${k} is set. The API only reads the database copy with the public key (SUPABASE_PUBLISHABLE_KEY). The secret key belongs to the indexer and nowhere else; remove it from the environment.`);
+    }
+  }
+  const nodeEnv = env.NODE_ENV ?? "development";
+  if (!["development", "test", "production"].includes(nodeEnv)) throw new ConfigError("NODE_ENV must be development, test or production.");
+  const network = env.GENLAYER_NETWORK ?? "studionet";
+  if (!isNetworkName(network)) throw new ConfigError(`GENLAYER_NETWORK must be one of: ${Object.keys(NETWORKS).join(", ")}.`);
+  const rpc = env.GENLAYER_RPC_URL?.trim();
+  if (rpc && rpc.replace(/\/+$/, "") !== NETWORKS[network].rpcUrl.replace(/\/+$/, "")) {
+    throw new ConfigError(`GENLAYER_RPC_URL differs from the ${NETWORKS[network].label} RPC (${NETWORKS[network].rpcUrl}). genlayer-js 1.1.8 uses its own network preset and this API does not override it; leave GENLAYER_RPC_URL empty or set it to that value.`);
+  }
+  const addr2 = env.ALLOCYN_CONTRACT_ADDRESS?.trim() || null;
+  if (addr2 && !/^0x[0-9a-fA-F]{40}$/.test(addr2)) throw new ConfigError("ALLOCYN_CONTRACT_ADDRESS must be a 0x address with 40 hex characters.");
+  const port = int2("PORT", env.PORT, 8787, 0, 65535);
+  const apiBaseUrl = (env.API_BASE_URL?.trim() || `http://localhost:${port}`).replace(/\/+$/, "");
+  try {
+    new URL(apiBaseUrl);
+  } catch {
+    throw new ConfigError("API_BASE_URL must be an absolute URL.");
+  }
+  let appUrl = null;
+  const rawApp = env.APP_URL?.trim();
+  if (rawApp) {
+    let u;
+    try {
+      u = new URL(rawApp);
+    } catch {
+      throw new ConfigError("APP_URL must be an absolute URL.");
+    }
+    if (u.protocol !== "https:" && !(nodeEnv !== "production" && (u.hostname === "localhost" || u.hostname === "127.0.0.1"))) throw new ConfigError("APP_URL must use https.");
+    appUrl = u.origin + u.pathname.replace(/\/+$/, "");
+  }
+  let copy = null;
+  const dbUrl = env.SUPABASE_URL?.trim() || "";
+  const dbKey = env.SUPABASE_PUBLISHABLE_KEY?.trim() || "";
+  if (!!dbUrl !== !!dbKey) throw new ConfigError("Set both SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY, or neither.");
+  if (dbUrl) {
+    let u;
+    try {
+      u = new URL(dbUrl);
+    } catch {
+      throw new ConfigError("SUPABASE_URL must be an absolute URL.");
+    }
+    if (u.protocol !== "https:" && !(nodeEnv !== "production" && (u.hostname === "localhost" || u.hostname === "127.0.0.1"))) throw new ConfigError("SUPABASE_URL must use https.");
+    try {
+      assertPublicKey(dbKey);
+    } catch (e) {
+      throw new ConfigError(`SUPABASE_PUBLISHABLE_KEY: ${e instanceof CopyError ? e.message : "not valid."}`);
+    }
+    copy = { url: u.origin, publishableKey: dbKey };
+  }
+  const rawCors = env.CORS_ORIGINS?.trim();
+  let corsOrigins;
+  if (rawCors === void 0 || rawCors === "") corsOrigins = nodeEnv === "production" ? [] : ["*"];
+  else corsOrigins = rawCors.split(",").map((s) => s.trim().replace(/\/+$/, "")).filter(Boolean);
+  for (const o of corsOrigins) {
+    if (o !== "*" && !/^https?:\/\/[^/\s]+$/.test(o)) throw new ConfigError(`CORS_ORIGINS has an invalid origin: ${o}`);
+  }
+  if (nodeEnv === "production" && corsOrigins.includes("*")) throw new ConfigError("CORS_ORIGINS=* is not allowed in production. List the exact origins.");
+  const rc = env.READ_CONSISTENCY ?? "latest";
+  if (rc !== "latest" && rc !== "final") throw new ConfigError('READ_CONSISTENCY must be "latest" or "final".');
+  const storeUrl = (env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL)?.trim() || "";
+  const storeToken = (env.UPSTASH_REDIS_REST_TOKEN ?? env.KV_REST_API_TOKEN)?.trim() || "";
+  if (!!storeUrl !== !!storeToken) throw new ConfigError("Set both the rate-limit store URL and token (UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN), or neither.");
+  if (storeUrl) {
+    let u;
+    try {
+      u = new URL(storeUrl);
+    } catch {
+      throw new ConfigError("UPSTASH_REDIS_REST_URL must be an absolute URL.");
+    }
+    if (u.protocol !== "https:") throw new ConfigError("UPSTASH_REDIS_REST_URL must use https.");
+  }
+  let x402;
+  try {
+    x402 = parseX402(env, nodeEnv);
+  } catch (e) {
+    if (e instanceof X402ConfigError) throw new ConfigError(e.message);
+    throw e;
+  }
+  return {
+    nodeEnv,
+    network,
+    contractAddress: addr2,
+    apiBaseUrl,
+    appUrl,
+    copy,
+    corsOrigins,
+    port,
+    host: env.HOST?.trim() || "0.0.0.0",
+    rateLimit: { max: int2("RATE_LIMIT_MAX", env.RATE_LIMIT_MAX, 60, 1, 1e5), windowMs: int2("RATE_LIMIT_WINDOW_MS", env.RATE_LIMIT_WINDOW_MS, 6e4, 1e3, 36e5) },
+    rateLimitStore: storeUrl ? { url: storeUrl, token: storeToken } : null,
+    trustProxy: env.TRUST_PROXY === "true",
+    readConsistency: rc,
+    requestTimeoutMs: int2("REQUEST_TIMEOUT_MS", env.REQUEST_TIMEOUT_MS, 25e3, 1e3, 12e4),
+    x402
+  };
+}
+
+// packages/api/src/server.ts
+import { randomUUID } from "node:crypto";
+
+// packages/api/src/ratelimit.ts
+import { createHash as createHash3 } from "node:crypto";
+var RateLimiter = class {
+  hits = /* @__PURE__ */ new Map();
+  max;
+  windowMs;
+  now;
+  maxKeys;
+  constructor(max, windowMs, now = Date.now, maxKeys = 1e4) {
+    this.max = max;
+    this.windowMs = windowMs;
+    this.now = now;
+    this.maxKeys = maxKeys;
+  }
+  check(key) {
+    const t = this.now();
+    if (this.hits.size >= this.maxKeys) {
+      for (const [k, v] of this.hits) if (v.resetAt <= t) this.hits.delete(k);
+      if (this.hits.size >= this.maxKeys) this.hits.clear();
+    }
+    let e = this.hits.get(key);
+    if (!e || e.resetAt <= t) {
+      e = { count: 0, resetAt: t + this.windowMs };
+      this.hits.set(key, e);
+    }
+    e.count++;
+    const allowed = e.count <= this.max;
+    return { allowed, limit: this.max, remaining: Math.max(0, this.max - e.count), resetAt: e.resetAt, retryAfterSec: Math.max(1, Math.ceil((e.resetAt - t) / 1e3)) };
+  }
+};
+var SharedRateLimiter = class {
+  o;
+  constructor(o) {
+    this.o = o;
+  }
+  async check(key) {
+    const { max, windowMs } = this.o;
+    const t = this.o.now();
+    const bucket = Math.floor(t / windowMs);
+    const resetAt = (bucket + 1) * windowMs;
+    try {
+      const k = `allocyn:rl:${bucket}:${createHash3("sha256").update(key).digest("hex").slice(0, 24)}`;
+      const res = await (this.o.fetch ?? fetch)(`${this.o.url.replace(/\/+$/, "")}/pipeline`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.o.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify([["INCR", k], ["PEXPIRE", k, String(windowMs * 2)]]),
+        signal: AbortSignal.timeout(1500)
+      });
+      if (!res.ok) throw new Error(`store answered ${res.status}`);
+      const out = await res.json();
+      const count = Number(out?.[0]?.result);
+      if (!Number.isInteger(count) || out?.[0]?.error) throw new Error("store gave no count");
+      return { allowed: count <= max, limit: max, remaining: Math.max(0, max - count), resetAt, retryAfterSec: Math.max(1, Math.ceil((resetAt - t) / 1e3)) };
+    } catch (e) {
+      this.o.onError?.(e instanceof Error ? e.message : String(e));
+      return this.o.fallback.check(key);
+    }
+  }
+};
+
+// packages/api/src/server.ts
+import { createHash as createHash4 } from "node:crypto";
+
 // packages/api/src/openapi.ts
 var str2 = { type: "string" };
 var nstr = { type: ["string", "null"] };
@@ -3032,6 +3168,7 @@ function buildOpenApi(cfg) {
     };
     const errContent = r.contentType ? { [r.contentType]: { schema: ref("Badge") } } : { "application/json": { schema: ref("ErrorResponse") } };
     for (const e of r.errors) responses[String(e)] = { description: ERROR_TEXT[e] ?? "Error.", content: errContent };
+    if (cfg.x402?.prices[r.operationId]) responses["402"] = { description: `Payment required (x402 pilot, ${cfg.x402.network}, test USDC). Price: ${cfg.x402.prices[r.operationId]} atomic units. Pay as described in the PAYMENT-REQUIRED header, then repeat the request with PAYMENT-SIGNATURE.`, headers: { "PAYMENT-REQUIRED": { description: "Base64 JSON with the accepted payment options.", schema: str2 } } };
     responses["500"] = { description: "Unexpected server error (no details are exposed).", content: errContent };
     paths[r.path] = { [r.method.toLowerCase()]: { operationId: r.operationId, tags: [r.tag], summary: r.summary, description: r.description, parameters, responses } };
   }
@@ -3073,7 +3210,7 @@ function makeCtx(deps, params, query) {
 
 // packages/api/src/verify-page.ts
 var esc2 = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-var short = (a) => a ? `${a.slice(0, 6)}\u2026${a.slice(-4)}` : "none yet";
+var short2 = (a) => a ? `${a.slice(0, 6)}\u2026${a.slice(-4)}` : "none yet";
 var hex = (h) => h ? `${h.slice(0, 12)}\u2026` : "-";
 var VERIFY_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 var CSS = `
@@ -3139,7 +3276,7 @@ async function renderVerifyPage(ctx, consistency, baseUrl) {
   const body = `<h1>${esc2(job.title)}</h1><div class="pills">${pills}</div><p class="lede">${esc2(WORDS[job.status] ?? "")}</p>
 <h2>Written criteria</h2><div class="box">${criteria}</div>${judged ? `<p class="note" style="border:0;margin:8px 0 0;padding:0">Judged on delivery ${judged.deliveryIndex}.</p>` : ""}
 <h2>Deliveries</h2>${deliveries.length ? `<div class="box tw"><table><thead><tr><th>#</th><th>Page</th><th>Receipt</th><th>Evidence</th></tr></thead><tbody>${deliveryRows}</tbody></table></div>` : `<div class="box"><div class="row"><span class="t">No delivery yet.</span></div></div>`}
-<h2>Parties</h2><div class="box tw"><table><tbody><tr><th>Client</th><td title="${esc2(job.client)}"><code>${esc2(short(job.client))}</code></td></tr><tr><th>Worker</th><td title="${esc2(job.worker ?? "")}"><code>${esc2(short(job.worker))}</code></td></tr></tbody></table></div>
+<h2>Parties</h2><div class="box tw"><table><tbody><tr><th>Client</th><td title="${esc2(job.client)}"><code>${esc2(short2(job.client))}</code></td></tr><tr><th>Worker</th><td title="${esc2(job.worker ?? "")}"><code>${esc2(short2(job.worker))}</code></td></tr></tbody></table></div>
 <h2>Check it yourself</h2><div class="box"><pre>${how}</pre></div>
 <p class="note" style="border:0;margin:10px 0 0;padding:0"><a href="/v1/jobs/${esc2(encodeURIComponent(job.id))}/proof" download="allocyn-proof-${esc2(job.id)}.json">Download the proof pack (JSON)</a>. Anyone can check the file against the contract without trusting this page: <code>allocyn verify</code> or <code>verifyProofPack()</code> from @allocyn/sdk.</p>
 <p class="note">Read from the contract at ${esc2(proof.readAt)} (${esc2(proof.consistency)} consistency). Digest of these facts: <code>${esc2(proof.digest.value.slice(0, 16))}\u2026</code>. <a href="${esc2(proof.contractUrl)}" rel="noopener noreferrer">Contract on the explorer</a>.<br>
@@ -3302,12 +3439,13 @@ function createApiHandler(deps) {
   const openapi = JSON.stringify(buildOpenApi(config));
   const log = deps.log ?? (() => {
   });
+  const x402 = config.x402 ? createX402(config.x402, { apiBaseUrl: config.apiBaseUrl, ...deps.x402Fetch ? { fetch: deps.x402Fetch } : {} }) : null;
   const corsHeaders = (origin) => {
     const h = { Vary: "Origin" };
     if (!origin) return h;
     if (config.corsOrigins.includes("*")) h["Access-Control-Allow-Origin"] = "*";
     else if (config.corsOrigins.includes(origin)) h["Access-Control-Allow-Origin"] = origin;
-    if (h["Access-Control-Allow-Origin"]) h["Access-Control-Expose-Headers"] = "X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After";
+    if (h["Access-Control-Allow-Origin"]) h["Access-Control-Expose-Headers"] = "X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After" + (x402 ? ", PAYMENT-REQUIRED, PAYMENT-RESPONSE" : "");
     return h;
   };
   const clientKey = (req) => {
@@ -3352,7 +3490,7 @@ function createApiHandler(deps) {
       }
       if (method === "OPTIONS") {
         const isMcp = pathname === "/mcp";
-        return send(204, "", { "Access-Control-Allow-Methods": isMcp ? "POST, OPTIONS" : "GET, OPTIONS", "Access-Control-Allow-Headers": isMcp ? "Content-Type, Accept, Mcp-Protocol-Version" : "Content-Type", "Access-Control-Max-Age": "600" });
+        return send(204, "", { "Access-Control-Allow-Methods": isMcp ? "POST, OPTIONS" : "GET, OPTIONS", "Access-Control-Allow-Headers": isMcp ? "Content-Type, Accept, Mcp-Protocol-Version" : x402 ? "Content-Type, PAYMENT-SIGNATURE" : "Content-Type", "Access-Control-Max-Age": "600" });
       }
       if (pathname === "/mcp") {
         if (method !== "POST") throw new ApiError(405, "METHOD_NOT_ALLOWED", "The MCP endpoint only accepts POST with a JSON-RPC message.", { headers: { Allow: "POST, OPTIONS" } });
@@ -3428,6 +3566,12 @@ function createApiHandler(deps) {
       if (route.deep && url.searchParams.has("deep") && !["true", "false"].includes(url.searchParams.get("deep"))) {
         throw new ApiError(400, "INVALID_ARGUMENT", 'deep must be "true" or "false".', { field: "deep" });
       }
+      let paid = null;
+      if (x402) {
+        const g = await x402.gate(route, { resource: url.pathname + url.search, method, header: typeof req.headers["payment-signature"] === "string" ? req.headers["payment-signature"] : void 0 });
+        if (g.kind === "challenge") return send(g.challenge.status, g.challenge.body, { ...g.challenge.headers, ...rlHeaders() });
+        if (g.kind === "paid") paid = g;
+      }
       const cacheKey = route.finalWhen && consistency === "final" ? `${route.path}|${JSON.stringify(params)}` : null;
       let body;
       let finalNow = false;
@@ -3452,7 +3596,14 @@ function createApiHandler(deps) {
           finalCache.set(cacheKey, { body, at: now() });
         }
       }
-      const cacheControl = route.cache === "short" ? "public, max-age=60" : finalNow ? "public, max-age=300" : route.chainRead ? "no-cache" : "no-store";
+      let paymentHeaders = {};
+      if (paid) {
+        const st = await x402.settle(route, paid);
+        if (!st.ok) return send(st.challenge.status, st.challenge.body, { ...st.challenge.headers, ...rlHeaders() });
+        paymentHeaders = st.headers;
+      }
+      const priced = !!x402 && x402.config.prices[route.operationId] !== void 0;
+      const cacheControl = priced ? "private, no-store" : route.cache === "short" ? "public, max-age=60" : finalNow ? "public, max-age=300" : route.chainRead ? "no-cache" : "no-store";
       const etag = `W/"${createHash4("sha1").update(body).digest("hex").slice(0, 24)}"`;
       const headers = {
         "Content-Type": route.contentType ?? "application/json; charset=utf-8",
@@ -3461,10 +3612,11 @@ function createApiHandler(deps) {
         "Cache-Control": cacheControl,
         ETag: etag,
         ...route.chainRead ? { "X-Allocyn-Consistency": consistency } : {},
-        ...cacheKey ? { "X-Allocyn-Cache": hit ? "hit" : "miss" } : {}
+        ...cacheKey ? { "X-Allocyn-Cache": hit ? "hit" : "miss" } : {},
+        ...paymentHeaders
       };
       const inm = req.headers["if-none-match"];
-      if (typeof inm === "string" && (inm.trim() === "*" || inm.split(",").some((t) => t.trim().replace(/^W\//, "") === etag.replace(/^W\//, "")))) {
+      if (!priced && typeof inm === "string" && (inm.trim() === "*" || inm.split(",").some((t) => t.trim().replace(/^W\//, "") === etag.replace(/^W\//, "")))) {
         const { "Content-Type": _ct, ...h304 } = headers;
         return send(304, "", h304);
       }

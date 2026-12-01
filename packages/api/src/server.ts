@@ -16,6 +16,8 @@ import { parseQuery } from "./params.ts";
 import { renderVerifyPage, renderVerifyError, VERIFY_CSP } from "./verify-page.ts";
 import { createMcpHandler } from "./mcp.ts";
 import { errorBadge } from "./badge.ts";
+import { createX402 } from "./x402.ts";
+import type { GateResult } from "./x402.ts";
 
 export interface ServerDeps {
   config: ApiConfig;
@@ -29,6 +31,8 @@ export interface ServerDeps {
   copy?: CopyReader | null;
   /** Test seam for the shared rate-limit store. */
   fetch?: typeof fetch;
+  /** Test seam: the fetch used to reach the x402 facilitator. */
+  x402Fetch?: typeof fetch;
   log?: (line: Record<string, unknown>) => void;
 }
 
@@ -67,12 +71,14 @@ export function createApiHandler(deps: ServerDeps): (req: http.IncomingMessage, 
   const openapi = JSON.stringify(buildOpenApi(config));
   const log = deps.log ?? (() => {});
 
+  const x402 = config.x402 ? createX402(config.x402, { apiBaseUrl: config.apiBaseUrl, ...(deps.x402Fetch ? { fetch: deps.x402Fetch } : {}) }) : null;
+
   const corsHeaders = (origin: string | undefined): Record<string, string> => {
     const h: Record<string, string> = { Vary: "Origin" };
     if (!origin) return h;
     if (config.corsOrigins.includes("*")) h["Access-Control-Allow-Origin"] = "*";
     else if (config.corsOrigins.includes(origin)) h["Access-Control-Allow-Origin"] = origin;
-    if (h["Access-Control-Allow-Origin"]) h["Access-Control-Expose-Headers"] = "X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After";
+    if (h["Access-Control-Allow-Origin"]) h["Access-Control-Expose-Headers"] = "X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After" + (x402 ? ", PAYMENT-REQUIRED, PAYMENT-RESPONSE" : "");
     return h;
   };
 
@@ -117,7 +123,7 @@ export function createApiHandler(deps: ServerDeps): (req: http.IncomingMessage, 
 
       if (method === "OPTIONS") {
         const isMcp = pathname === "/mcp";
-        return send(204, "", { "Access-Control-Allow-Methods": isMcp ? "POST, OPTIONS" : "GET, OPTIONS", "Access-Control-Allow-Headers": isMcp ? "Content-Type, Accept, Mcp-Protocol-Version" : "Content-Type", "Access-Control-Max-Age": "600" });
+        return send(204, "", { "Access-Control-Allow-Methods": isMcp ? "POST, OPTIONS" : "GET, OPTIONS", "Access-Control-Allow-Headers": isMcp ? "Content-Type, Accept, Mcp-Protocol-Version" : x402 ? "Content-Type, PAYMENT-SIGNATURE" : "Content-Type", "Access-Control-Max-Age": "600" });
       }
 
       // MCP over HTTP (stateless, JSON responses). Read-only tools only: see mcp.ts.
@@ -201,6 +207,15 @@ export function createApiHandler(deps: ServerDeps): (req: http.IncomingMessage, 
         throw new ApiError(400, "INVALID_ARGUMENT", 'deep must be "true" or "false".', { field: "deep" });
       }
 
+      // x402 pilot: a priced route answers 402 until a payment the facilitator accepts is attached.
+      // Nothing is charged until the answer exists; an error answer is never charged.
+      let paid: Extract<GateResult, { kind: "paid" }> | null = null;
+      if (x402) {
+        const g = await x402.gate(route, { resource: url.pathname + url.search, method, header: typeof req.headers["payment-signature"] === "string" ? req.headers["payment-signature"] : undefined });
+        if (g.kind === "challenge") return send(g.challenge.status, g.challenge.body, { ...g.challenge.headers, ...rlHeaders() });
+        if (g.kind === "paid") paid = g;
+      }
+
       const cacheKey = route.finalWhen && consistency === "final" ? `${route.path}|${JSON.stringify(params)}` : null;
       let body: string; let finalNow = false; let hit = false;
       const cached = cacheKey ? finalCache.get(cacheKey) : undefined;
@@ -219,7 +234,15 @@ export function createApiHandler(deps: ServerDeps): (req: http.IncomingMessage, 
         }
       }
 
-      const cacheControl = route.cache === "short" ? "public, max-age=60" : finalNow ? "public, max-age=300" : route.chainRead ? "no-cache" : "no-store";
+      let paymentHeaders: Record<string, string> = {};
+      if (paid) {
+        const st = await x402!.settle(route, paid);
+        if (!st.ok) return send(st.challenge.status, st.challenge.body, { ...st.challenge.headers, ...rlHeaders() });
+        paymentHeaders = st.headers;
+      }
+      const priced = !!x402 && x402.config.prices[route.operationId] !== undefined;
+
+      const cacheControl = priced ? "private, no-store" : route.cache === "short" ? "public, max-age=60" : finalNow ? "public, max-age=300" : route.chainRead ? "no-cache" : "no-store";
       const etag = `W/"${createHash("sha1").update(body).digest("hex").slice(0, 24)}"`;
       const headers: Record<string, string> = {
         "Content-Type": route.contentType ?? "application/json; charset=utf-8",
@@ -227,9 +250,10 @@ export function createApiHandler(deps: ServerDeps): (req: http.IncomingMessage, 
         ...rlHeaders(), "Cache-Control": cacheControl, ETag: etag,
         ...(route.chainRead ? { "X-Allocyn-Consistency": consistency } : {}),
         ...(cacheKey ? { "X-Allocyn-Cache": hit ? "hit" : "miss" } : {}),
+        ...paymentHeaders,
       };
       const inm = req.headers["if-none-match"];
-      if (typeof inm === "string" && (inm.trim() === "*" || inm.split(",").some((t) => t.trim().replace(/^W\//, "") === etag.replace(/^W\//, "")))) {
+      if (!priced && typeof inm === "string" && (inm.trim() === "*" || inm.split(",").some((t) => t.trim().replace(/^W\//, "") === etag.replace(/^W\//, "")))) {
         const { "Content-Type": _ct, ...h304 } = headers;
         return send(304, "", h304);
       }

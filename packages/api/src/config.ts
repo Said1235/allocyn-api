@@ -1,6 +1,8 @@
 import { NETWORKS, isNetworkName } from "@allocyn/sdk";
 import type { NetworkName } from "@allocyn/sdk";
 import { assertPublicKey, CopyError } from "./copy.ts";
+import { parseX402, X402ConfigError } from "./x402.ts";
+import type { X402Config } from "./x402.ts";
 
 export interface ApiConfig {
   nodeEnv: "development" | "test" | "production";
@@ -20,6 +22,8 @@ export interface ApiConfig {
   trustProxy: boolean;
   readConsistency: "latest" | "final";
   requestTimeoutMs: number;
+  /** Optional x402 payments pilot (Base Sepolia). Null = off, which is the default. */
+  x402?: X402Config | null;
 }
 
 export class ConfigError extends Error {
@@ -102,6 +106,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!!storeUrl !== !!storeToken) throw new ConfigError("Set both the rate-limit store URL and token (UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN), or neither.");
   if (storeUrl) { let u: URL; try { u = new URL(storeUrl); } catch { throw new ConfigError("UPSTASH_REDIS_REST_URL must be an absolute URL."); } if (u.protocol !== "https:") throw new ConfigError("UPSTASH_REDIS_REST_URL must use https."); }
 
+  let x402: X402Config | null;
+  try { x402 = parseX402(env, nodeEnv); } catch (e) { if (e instanceof X402ConfigError) throw new ConfigError(e.message); throw e; }
+
   return {
     nodeEnv, network, contractAddress: addr, apiBaseUrl, appUrl, copy, corsOrigins, port,
     host: env.HOST?.trim() || "0.0.0.0",
@@ -110,5 +117,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     trustProxy: env.TRUST_PROXY === "true",
     readConsistency: rc,
     requestTimeoutMs: int("REQUEST_TIMEOUT_MS", env.REQUEST_TIMEOUT_MS, 25000, 1000, 120000),
+    x402,
   };
 }

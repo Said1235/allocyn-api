@@ -140,7 +140,7 @@ const ERROR_TEXT: Record<number, string> = {
   502: "The network or contract answered badly or not at all.", 503: "The network did not answer, or the optional database copy is not configured.", 504: "The network took too long to answer.",
 };
 
-export function buildOpenApi(cfg: Pick<ApiConfig, "apiBaseUrl" | "network">): S {
+export function buildOpenApi(cfg: Pick<ApiConfig, "apiBaseUrl" | "network"> & { x402?: ApiConfig["x402"] }): S {
   const paths: Record<string, S> = {};
   for (const r of ROUTES) {
     const parameters: S[] = r.pathParams.map((p) => ({ name: p.name, in: "path", required: true, description: p.description, schema: p.schema, example: p.example }));
@@ -156,6 +156,7 @@ export function buildOpenApi(cfg: Pick<ApiConfig, "apiBaseUrl" | "network">): S 
     };
     const errContent = r.contentType ? { [r.contentType]: { schema: ref("Badge") } } : { "application/json": { schema: ref("ErrorResponse") } };
     for (const e of r.errors) responses[String(e)] = { description: ERROR_TEXT[e] ?? "Error.", content: errContent };
+    if (cfg.x402?.prices[r.operationId]) responses["402"] = { description: `Payment required (x402 pilot, ${cfg.x402.network}, test USDC). Price: ${cfg.x402.prices[r.operationId]} atomic units. Pay as described in the PAYMENT-REQUIRED header, then repeat the request with PAYMENT-SIGNATURE.`, headers: { "PAYMENT-REQUIRED": { description: "Base64 JSON with the accepted payment options.", schema: str } } };
     responses["500"] = { description: "Unexpected server error (no details are exposed).", content: errContent };
     paths[r.path] = { [r.method.toLowerCase()]: { operationId: r.operationId, tags: [r.tag], summary: r.summary, description: r.description, parameters, responses } };
   }
