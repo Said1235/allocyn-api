@@ -11,6 +11,7 @@ export interface CtxDeps {
   appUrl?: string | null;
   /** The optional database copy, read with the public key. Null when not configured. */
   copy?: CopyReader | null;
+  payments?: Record<string, unknown> | null;
 }
 
 /** Builds the context every route handler receives. Shared by the REST server and the MCP server, so both read the contract the same way. */
@@ -24,6 +25,6 @@ export function makeCtx(deps: CtxDeps, params: Record<string, string>, query: UR
       catch (e) { if ((e as { code?: string }).code !== "JOB_NOT_FOUND") throw e; }
     },
     now: () => new Date(deps.now()),
-    timeoutMs: deps.timeoutMs, pollMs: deps.pollMs ?? 1500, appUrl: deps.appUrl ?? null, copy: deps.copy ?? null,
+    timeoutMs: deps.timeoutMs, pollMs: deps.pollMs ?? 1500, appUrl: deps.appUrl ?? null, copy: deps.copy ?? null, payments: deps.payments ?? null,
   };
 }

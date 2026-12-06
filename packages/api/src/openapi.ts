@@ -27,6 +27,7 @@ export const SCHEMAS: Record<string, S> = {
     contractProfile: obj({ name: str, sourceSha256: { type: "string", pattern: "^[0-9a-f]{64}$" }, limitsSource: { type: "string", enum: ["audited-source"] } }),
     readConsistency: { type: "string", enum: ["latest", "final"] }, canWrite: { type: "boolean", description: "Always false for this API: it holds no signer." },
     actor: nstr, api: obj({ version: { type: "string", enum: ["v1"] } }),
+    payments: { type: ["object", "null"], additionalProperties: true, description: "The optional x402 payments pilot (Base Sepolia, test USDC). Null when it is off, which is the default. When on: the network, the token, the public `payTo` address and the priced routes, so an agent knows the price before calling." },
   }),
   Limits: obj({
     source: { type: "string", enum: ["contract"], description: "Read from the contract's get_limits() view." },
@@ -132,7 +133,7 @@ export const SCHEMAS: Record<string, S> = {
     phase: { type: "string", enum: ["idle", "awaiting_wallet", "submitted", "in_consensus", "decided", "finalized", "cancelled", "timed_out", "undetermined", "rejected_by_user", "failed", "unknown"] },
     label: str, statusName: nstr, decided: { type: "boolean" }, failureMessage: nstr,
   }),
-  ErrorResponse: obj({ success: { type: "boolean", enum: [false] }, error: obj({ code: { type: "string", enum: ["INVALID_ARGUMENT", "NOT_FOUND", "JOB_NOT_FOUND", "RECEIPT_NOT_FOUND", "METHOD_NOT_ALLOWED", "RATE_LIMITED", "FORBIDDEN", "UPSTREAM_UNAVAILABLE", "UPSTREAM_TIMEOUT", "DATA_INTEGRITY", "CONTRACT_NOT_FOUND", "COPY_UNAVAILABLE", "INTERNAL"] }, message: str, retryable: { type: "boolean" }, field: str }, ["code", "message", "retryable"]) }),
+  ErrorResponse: obj({ success: { type: "boolean", enum: [false] }, error: obj({ code: { type: "string", enum: ["INVALID_ARGUMENT", "NOT_FOUND", "JOB_NOT_FOUND", "RECEIPT_NOT_FOUND", "METHOD_NOT_ALLOWED", "RATE_LIMITED", "FORBIDDEN", "UPSTREAM_UNAVAILABLE", "UPSTREAM_TIMEOUT", "DATA_INTEGRITY", "PAYMENT_REQUIRED", "CONTRACT_NOT_FOUND", "COPY_UNAVAILABLE", "INTERNAL"] }, message: str, retryable: { type: "boolean" }, field: str }, ["code", "message", "retryable"]) }),
 };
 
 const ERROR_TEXT: Record<number, string> = {

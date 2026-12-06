@@ -33,6 +33,8 @@ export interface Ctx {
   appUrl: string | null;
   /** The optional database copy (public key, read only). Null when this server has none. */
   copy: CopyReader | null;
+  /** Discovery for the optional x402 pilot (`/v1/meta`). Null when payments are off. */
+  payments: Record<string, unknown> | null;
 }
 export interface Route {
   method: "GET";
@@ -90,7 +92,7 @@ export const ROUTES: Route[] = [
     method: "GET", path: "/v1/meta", operationId: "getMeta", tag: "System", summary: "Network, contract and API facts",
     description: "Which network and contract this API reads, the contract profile it was built for, and the read consistency in use. No network call.",
     pathParams: [], chainRead: false, cache: "short", schemaRef: "Meta", errors: [429],
-    handler: async (ctx, c) => ({ ...ctx.client(c).getMeta(), api: { version: "v1" } }),
+    handler: async (ctx, c) => ({ ...ctx.client(c).getMeta(), api: { version: "v1" }, payments: ctx.payments }),
   },
   {
     method: "GET", path: "/v1/limits", operationId: "getLimits", tag: "System", summary: "Input limits",

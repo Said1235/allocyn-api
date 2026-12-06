@@ -34,7 +34,7 @@ async function start(env: Record<string, string>) {
   await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
   return { s, url: `http://127.0.0.1:${(s.address() as AddressInfo).port}` };
 }
-const ON = { X402_ENABLED: "true", X402_PAY_TO: PAY_TO, X402_FACILITATOR_URL: "http://127.0.0.1:1/facilitator", X402_PRICES: "getJob=1500" };
+const ON = { X402_ENABLED: "true", X402_PAY_TO: PAY_TO, X402_FACILITATOR_URL: "http://127.0.0.1:1/facilitator", X402_PRICES: "getJob=1500,waitForJob=2000" };
 let server: http.Server; let base: string;
 let server2: http.Server; let base2: string;
 
@@ -62,9 +62,9 @@ test("config refuses a wrong setup", () => {
   assert.throws(() => loadConfig({ NODE_ENV: "test", ...ON, PRIVATE_KEY: "0x1" }), /private keys/);
 });
 
-test("defaults price stats, events and addresses; others stay free", () => {
+test("by default only the long poll is priced; reads, proofs and stats stay free", () => {
   const c = loadConfig({ NODE_ENV: "test", X402_ENABLED: "true", X402_PAY_TO: PAY_TO });
-  assert.deepEqual(Object.keys(c.x402!.prices).sort(), ["getAddressRecord", "getStats", "listEvents"]);
+  assert.deepEqual(c.x402!.prices, { waitForJob: "2000" });
   assert.equal(c.x402!.asset.address, BASE_SEPOLIA_USDC);
   assert.equal(c.x402!.facilitatorUrl, "https://x402.org/facilitator");
 });
@@ -189,11 +189,38 @@ test("HEAD on a priced route never pays", async () => {
   assert.equal(calls.length, 0);
 });
 
-test("MCP and the verify page stay free in the pilot", async () => {
-  const m = await fetch(`${base}/mcp`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_job", arguments: { jobId: "job-1" } } }) });
-  assert.equal(m.status, 200);
-  assert.equal((await m.json()).result.isError, false);
+test("MCP cannot carry a payment: priced tools say so, free tools still answer", async () => {
+  const call = async (name: string, args: object) => (await fetch(`${base}/mcp`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) })).json();
+  const wait = (await call("wait_for_job", { jobId: "job-1" })).result;
+  assert.equal(wait.isError, true);
+  assert.equal(wait.structuredContent.error.code, "PAYMENT_REQUIRED");
+  assert.match(wait.structuredContent.error.message, /Poll get_job instead \(free\)/);
+  assert.equal((await call("get_job", { jobId: "job-1" })).result.structuredContent.error.code, "PAYMENT_REQUIRED"); // priced here through X402_PRICES
+  assert.equal((await call("get_job_proof", { jobId: "job-1" })).result.isError, false);
   assert.equal((await fetch(`${base}/verify/job-1`)).status, 200);
+});
+
+test("a proof is never priced by default, so checking a result is always free", () => {
+  const c = loadConfig({ NODE_ENV: "test", X402_ENABLED: "true", X402_PAY_TO: PAY_TO });
+  for (const op of ["getJobProof", "getJobBadge", "getJob", "listJobReceipts", "getReceipt", "prepareAction", "getStats"]) assert.equal(c.x402!.prices[op], undefined, op);
+});
+
+test("/v1/meta shows the price before anyone calls: null when off, the routes when on", async () => {
+  const on = (await (await fetch(`${base}/v1/meta`)).json()).data.payments;
+  assert.equal(on.protocol, "x402"); assert.equal(on.network, BASE_SEPOLIA); assert.equal(on.payTo, PAY_TO); assert.equal(on.erc7710, false);
+  const w = on.routes.find((r: any) => r.operationId === "waitForJob");
+  assert.deepEqual([w.method, w.path, w.amount], ["GET", "/v1/jobs/{jobId}/wait", "2000"]);
+  assert.match(w.freeAlternative, /free/);
+  const { s, url } = await start({});
+  try { assert.equal((await (await fetch(`${url}/v1/meta`)).json()).data.payments, null); } finally { s.close(); }
+});
+
+test("the long poll route answers 402 without paying and costs nothing on an unknown job", async () => {
+  calls.length = 0;
+  const r = await fetch(`${base}/v1/jobs/job-1/wait`);
+  assert.equal(r.status, 402);
+  assert.equal((await r.json()).accepts[0].amount, "2000");
+  assert.equal(calls.length, 0);
 });
 
 test("OpenAPI documents the 402 only on priced routes", async () => {

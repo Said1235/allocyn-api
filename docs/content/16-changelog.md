@@ -9,13 +9,17 @@ Versions: **API v1** (URL prefix `/v1`, release 1.8.0), **SDK 0.3.0**, **docs v1
 
 ## Unreleased: x402 payments pilot (off by default)
 
-An opt-in pilot to charge a few routes in **test USDC on Base Sepolia** with the x402 protocol. Nothing changes unless an operator sets `X402_ENABLED=true`; the public API stays free. See [Pay for the API with an agent](pay-for-the-api.html).
+An opt-in pilot to charge for the **long poll** in **test USDC on Base Sepolia** with the x402 protocol. Nothing changes unless an operator sets `X402_ENABLED=true`; the public API stays free. See [Pay for the API with an agent](pay-for-the-api.html).
+
+**Why the long poll.** It is the one route that holds a server slot open (up to 25 s). The free alternative, polling `get_job`, always exists. Checking a result (reads, proof packs, badges, verify pages, stats, events) is never priced by default.
 
 **Added**
-- `402 Payment Required` with a `PAYMENT-REQUIRED` header on priced routes (defaults: stats, events, address record), per-route prices with `X402_PRICES`, and an optional `erc7710` option for agents that pay with a limited permission.
+- `402 Payment Required` with a `PAYMENT-REQUIRED` header on priced routes, per-route prices with `X402_PRICES`, and an optional `erc7710` option for agents that pay with a limited permission.
+- Discovery: `/v1/meta` shows a `payments` object (null when off) with the routes, amounts and free alternatives.
+- MCP: a priced tool answers the new error `PAYMENT_REQUIRED` and names the free alternative, instead of answering for free what REST charges for.
 - Order of work: verify the payment, compute the answer, then settle. Errors are never charged; if settling fails the caller gets `402` and no data.
 
-**Not included, on purpose**: no keys, no signed receipts, no escrow, no change to the contract, no mainnet, and MCP stays free.
+**Not included, on purpose**: no keys, no signed receipts, no escrow, no change to the contract, no mainnet.
 
 **Not tested yet**: a real facilitator, a real Base Sepolia payment, MetaMask permissions and `erc7710` settlement. Tests use a fake facilitator.
 

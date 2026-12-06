@@ -2433,7 +2433,7 @@ var ROUTES = [
     cache: "short",
     schemaRef: "Meta",
     errors: [429],
-    handler: async (ctx, c) => ({ ...ctx.client(c).getMeta(), api: { version: "v1" } })
+    handler: async (ctx, c) => ({ ...ctx.client(c).getMeta(), api: { version: "v1" }, payments: ctx.payments })
   },
   {
     method: "GET",
@@ -2665,7 +2665,7 @@ var X402_VERSION = 2;
 var BASE_SEPOLIA = "eip155:84532";
 var BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 var DEFAULT_FACILITATOR = "https://x402.org/facilitator";
-var DEFAULT_PRICES = { getStats: "1000", listEvents: "1000", getAddressRecord: "2000" };
+var DEFAULT_PRICES = { waitForJob: "2000" };
 var NEVER_PRICED = /* @__PURE__ */ new Set(["getHealth", "getMeta", "getLimits", "getJobBadge"]);
 var MAX_HEADER = 16 * 1024;
 var FACILITATOR_TIMEOUT_MS = 1e4;
@@ -2748,8 +2748,24 @@ function createX402(cfg, deps) {
     if (typeof json !== "object" || json === null || Array.isArray(json)) throw new ApiError(503, "UPSTREAM_UNAVAILABLE", "The payment facilitator sent an answer this API cannot read. Nothing was charged.", { retryable: true });
     return json;
   }
+  function info() {
+    return {
+      protocol: "x402",
+      x402Version: X402_VERSION,
+      status: "pilot",
+      network: cfg.network,
+      asset: cfg.asset.address,
+      payTo: cfg.payTo,
+      erc7710: cfg.erc7710,
+      routes: Object.entries(cfg.prices).map(([operationId, amount]) => {
+        const r = ROUTES.find((x) => x.operationId === operationId);
+        return { operationId, method: r.method, path: r.path, amount, freeAlternative: operationId === "waitForJob" ? "Poll GET /v1/jobs/{jobId} yourself, it is free." : null };
+      })
+    };
+  }
   return {
     config: cfg,
+    info,
     /** Is this route priced, and if so did the caller attach a payment that the facilitator accepts? Charges nothing yet. */
     async gate(route, p) {
       const accepts = requirementsFor(route);
@@ -2999,7 +3015,8 @@ var SCHEMAS = {
     readConsistency: { type: "string", enum: ["latest", "final"] },
     canWrite: { type: "boolean", description: "Always false for this API: it holds no signer." },
     actor: nstr,
-    api: obj({ version: { type: "string", enum: ["v1"] } })
+    api: obj({ version: { type: "string", enum: ["v1"] } }),
+    payments: { type: ["object", "null"], additionalProperties: true, description: "The optional x402 payments pilot (Base Sepolia, test USDC). Null when it is off, which is the default. When on: the network, the token, the public `payTo` address and the priced routes, so an agent knows the price before calling." }
   }),
   Limits: obj({
     source: { type: "string", enum: ["contract"], description: "Read from the contract's get_limits() view." },
@@ -3142,7 +3159,7 @@ var SCHEMAS = {
     decided: { type: "boolean" },
     failureMessage: nstr
   }),
-  ErrorResponse: obj({ success: { type: "boolean", enum: [false] }, error: obj({ code: { type: "string", enum: ["INVALID_ARGUMENT", "NOT_FOUND", "JOB_NOT_FOUND", "RECEIPT_NOT_FOUND", "METHOD_NOT_ALLOWED", "RATE_LIMITED", "FORBIDDEN", "UPSTREAM_UNAVAILABLE", "UPSTREAM_TIMEOUT", "DATA_INTEGRITY", "CONTRACT_NOT_FOUND", "COPY_UNAVAILABLE", "INTERNAL"] }, message: str2, retryable: { type: "boolean" }, field: str2 }, ["code", "message", "retryable"]) })
+  ErrorResponse: obj({ success: { type: "boolean", enum: [false] }, error: obj({ code: { type: "string", enum: ["INVALID_ARGUMENT", "NOT_FOUND", "JOB_NOT_FOUND", "RECEIPT_NOT_FOUND", "METHOD_NOT_ALLOWED", "RATE_LIMITED", "FORBIDDEN", "UPSTREAM_UNAVAILABLE", "UPSTREAM_TIMEOUT", "DATA_INTEGRITY", "PAYMENT_REQUIRED", "CONTRACT_NOT_FOUND", "COPY_UNAVAILABLE", "INTERNAL"] }, message: str2, retryable: { type: "boolean" }, field: str2 }, ["code", "message", "retryable"]) })
 };
 var ERROR_TEXT = {
   400: "Invalid parameter.",
@@ -3204,7 +3221,8 @@ function makeCtx(deps, params, query) {
     timeoutMs: deps.timeoutMs,
     pollMs: deps.pollMs ?? 1500,
     appUrl: deps.appUrl ?? null,
-    copy: deps.copy ?? null
+    copy: deps.copy ?? null,
+    payments: deps.payments ?? null
   };
 }
 
@@ -3361,6 +3379,9 @@ function createMcpHandler(deps) {
   const byName = new Map(tools.map((t) => [t.name, t]));
   async function callTool(tool, args) {
     try {
+      if (deps.paidOperations?.has(tool.route.operationId)) {
+        throw new ApiError(402, "PAYMENT_REQUIRED", `This tool is priced in the x402 payments pilot, and MCP cannot carry a payment. ${tool.route.operationId === "waitForJob" ? "Poll get_job instead (free), or" : "Either use a free tool, or"} call ${tool.route.method} ${tool.route.path} over REST with a PAYMENT-SIGNATURE. See /v1/meta for the price.`);
+      }
       const { params, query, consistency } = parseArgs(tool, args);
       let timer;
       const data = await Promise.race([
@@ -3457,8 +3478,8 @@ function createApiHandler(deps) {
     return req.socket.remoteAddress ?? "unknown";
   };
   const copy = deps.copy !== void 0 ? deps.copy : config.copy ? createCopyReader({ url: config.copy.url, key: config.copy.publishableKey }) : null;
-  const ctxFor = (params, query) => makeCtx({ clients: deps.clients, copy, defaultConsistency: config.readConsistency, now, timeoutMs: config.requestTimeoutMs, ...deps.waitPollMs ? { pollMs: deps.waitPollMs } : {}, appUrl: config.appUrl }, params, query);
-  const mcp = createMcpHandler({ makeCtx: ctxFor, defaultConsistency: config.readConsistency, timeoutMs: config.requestTimeoutMs });
+  const ctxFor = (params, query) => makeCtx({ clients: deps.clients, copy, defaultConsistency: config.readConsistency, now, timeoutMs: config.requestTimeoutMs, ...deps.waitPollMs ? { pollMs: deps.waitPollMs } : {}, appUrl: config.appUrl, payments: x402 ? x402.info() : null }, params, query);
+  const mcp = createMcpHandler({ makeCtx: ctxFor, defaultConsistency: config.readConsistency, timeoutMs: config.requestTimeoutMs, ...x402 ? { paidOperations: new Set(Object.keys(x402.config.prices)) } : {} });
   return async (req, res) => {
     const id = randomUUID();
     const started = now();

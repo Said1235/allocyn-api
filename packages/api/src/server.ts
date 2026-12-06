@@ -93,8 +93,8 @@ export function createApiHandler(deps: ServerDeps): (req: http.IncomingMessage, 
 
   const copy: CopyReader | null = deps.copy !== undefined ? deps.copy : config.copy ? createCopyReader({ url: config.copy.url, key: config.copy.publishableKey }) : null;
   const ctxFor = (params: Record<string, string>, query: URLSearchParams): Ctx =>
-    makeCtx({ clients: deps.clients, copy, defaultConsistency: config.readConsistency, now, timeoutMs: config.requestTimeoutMs, ...(deps.waitPollMs ? { pollMs: deps.waitPollMs } : {}), appUrl: config.appUrl }, params, query);
-  const mcp = createMcpHandler({ makeCtx: ctxFor, defaultConsistency: config.readConsistency, timeoutMs: config.requestTimeoutMs });
+    makeCtx({ clients: deps.clients, copy, defaultConsistency: config.readConsistency, now, timeoutMs: config.requestTimeoutMs, ...(deps.waitPollMs ? { pollMs: deps.waitPollMs } : {}), appUrl: config.appUrl, payments: x402 ? x402.info() : null }, params, query);
+  const mcp = createMcpHandler({ makeCtx: ctxFor, defaultConsistency: config.readConsistency, timeoutMs: config.requestTimeoutMs, ...(x402 ? { paidOperations: new Set(Object.keys(x402.config.prices)) } : {}) });
 
   return async (req, res) => {
     const id = randomUUID();

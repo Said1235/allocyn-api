@@ -18,6 +18,8 @@ export interface McpDeps {
   makeCtx: (params: Record<string, string>, query: URLSearchParams) => Ctx;
   defaultConsistency: "latest" | "final";
   timeoutMs: number;
+  /** operationIds that are priced by the x402 pilot. Their MCP tools answer PAYMENT_REQUIRED instead of data. */
+  paidOperations?: ReadonlySet<string>;
 }
 
 export interface McpTool { name: string; title: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown>; route: Route }
@@ -94,6 +96,10 @@ export function createMcpHandler(deps: McpDeps) {
 
   async function callTool(tool: McpTool, args: unknown) {
     try {
+      // MCP calls the handlers directly, so it cannot take an x402 payment. A priced route says so instead of answering for free.
+      if (deps.paidOperations?.has(tool.route.operationId)) {
+        throw new ApiError(402, "PAYMENT_REQUIRED", `This tool is priced in the x402 payments pilot, and MCP cannot carry a payment. ${tool.route.operationId === "waitForJob" ? "Poll get_job instead (free), or" : "Either use a free tool, or"} call ${tool.route.method} ${tool.route.path} over REST with a PAYMENT-SIGNATURE. See /v1/meta for the price.`);
+      }
       const { params, query, consistency } = parseArgs(tool, args);
       let timer: NodeJS.Timeout | undefined;
       const data = await Promise.race([

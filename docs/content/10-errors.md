@@ -34,6 +34,7 @@ These classes appear on **writes** (`TRANSACTION_FAILED`). Reads never fail this
 | `NETWORK_UNREACHABLE` | RPC or wallet not answering. | yes | Retry reads after a pause. For a write with a `txHash`, look it up first. |
 | `COPY_UNAVAILABLE` | REST only. `/v1/stats` was called on a server that has no database copy configured. | no | Use a server that has one, or read the jobs directly. See [Database copy](database.html). |
 | `CONTRACT_NOT_FOUND` | No Allocyn contract at the address on that network. | no | Check network and address. |
+| `PAYMENT_REQUIRED` | MCP only, and only when the operator turned on the x402 pilot. The tool is priced and MCP cannot carry a payment. | no | Use the free alternative the message names (for waiting: poll `get_job`), or call the REST route with a payment. |
 | `DATA_INTEGRITY` | The contract returned data the SDK refuses (malformed, or hashes that do not match). | no | Do not use that data. Report it. |
 | `CONFIGURATION` | Bad client options. | no | Fix the configuration. |
 

@@ -16,8 +16,13 @@ export const BASE_SEPOLIA = "eip155:84532";
 /** Circle's test USDC on Base Sepolia. */
 export const BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 export const DEFAULT_FACILITATOR = "https://x402.org/facilitator";
-/** Atomic units of USDC (6 decimals): 1000 = 0.001 USDC. */
-export const DEFAULT_PRICES: Record<string, string> = { getStats: "1000", listEvents: "1000", getAddressRecord: "2000" };
+/**
+ * Atomic units of USDC (6 decimals): 2000 = 0.002 USDC.
+ * The one route priced by default is the long poll: it holds a server slot open for up to 25 seconds while it re-reads the
+ * chain. The free alternative is to poll `GET /v1/jobs/{id}` (or the `get_job` tool) yourself. Everything that proves a
+ * result (reads, proof packs, badges, verify pages) stays free, so paying never buys a better answer, only a held-open one.
+ */
+export const DEFAULT_PRICES: Record<string, string> = { waitForJob: "2000" };
 /** These stay free: they are how a caller finds out what the API is, and what a badge shows. */
 const NEVER_PRICED = new Set(["getHealth", "getMeta", "getLimits", "getJobBadge"]);
 const MAX_HEADER = 16 * 1024;
@@ -121,8 +126,19 @@ export function createX402(cfg: X402Config, deps: X402Deps) {
     return json as Record<string, unknown>;
   }
 
+  /** What discovery shows (in `/v1/meta`): enough for an agent to know the price before calling. */
+  function info(): Record<string, unknown> {
+    return {
+      protocol: "x402", x402Version: X402_VERSION, status: "pilot", network: cfg.network, asset: cfg.asset.address, payTo: cfg.payTo, erc7710: cfg.erc7710,
+      routes: Object.entries(cfg.prices).map(([operationId, amount]) => {
+        const r = ROUTES.find((x) => x.operationId === operationId)!;
+        return { operationId, method: r.method, path: r.path, amount, freeAlternative: operationId === "waitForJob" ? "Poll GET /v1/jobs/{jobId} yourself, it is free." : null };
+      }),
+    };
+  }
+
   return {
-    config: cfg,
+    config: cfg, info,
     /** Is this route priced, and if so did the caller attach a payment that the facilitator accepts? Charges nothing yet. */
     async gate(route: Route, p: { resource: string; method: string; header: string | undefined }): Promise<GateResult> {
       const accepts = requirementsFor(route);
